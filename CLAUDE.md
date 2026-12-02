@@ -30,6 +30,8 @@ GPS incrusté sur les vidéos, alerte d'excès de vitesse, démarrage automatiqu
 - `drowsy.js` : surveillance des yeux (somnolence) avec la caméra avant du même téléphone — face-api (`lib/face/`,
   modèles tiny), relié à window.tf via une import map (`lib/face/tf-shim.js`). Seuil : yeux < 72 % de l'ouverture
   habituelle pendant 1,5 s. Ne marche que si le téléphone accepte 2 caméras en même temps (test dans les réglages).
+  Mode « Surveiller mon sommeil » (bouton accueil, `frontMode`) : caméra avant seule, route NON surveillée,
+  pas d'enregistrement vidéo ; guidage et alerte de vitesse restent actifs.
 - `sw.js` : fonctionnement hors ligne — incrémenter `CACHE` (copilote-vN) à chaque publication
 
 ## Modèle économique

@@ -91,6 +91,11 @@ a.link{text-align:center}
 @keyframes flash{from{background:rgba(255,140,0,.95)}to{background:rgba(255,40,40,.95)}}
 @media (prefers-reduced-motion:reduce){.drowsy{animation:none}}
 .drive .controls{z-index:9}
+.sleepbtn{border-color:#ffb23d;color:#ffcf7a}
+.drive.front video{transform:scaleX(-1)}
+.sleepnote{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);z-index:3;background:rgba(10,14,20,.82);color:#fff;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;text-align:center}
+.sleepnote b{font-size:1.15rem} .sleepnote small{color:#ffcf7a;font-weight:700}
+.sleepnote.ok{background:rgba(15,81,50,.88)} .sleepnote.warn{background:rgba(120,80,0,.9)}
 .dnote{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);z-index:3;background:rgba(0,0,0,.8);color:#fff;border-radius:12px;padding:10px 12px;font-size:.9rem}
 .prep{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.75);color:#fff;padding:18px 20px;border-radius:14px;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;width:min(86%,340px);z-index:4}
 .prep span{font-size:.88rem;color:#cfd7df}
@@ -186,6 +191,7 @@ a.link{text-align:center}
 
   <div class="destchip" id="destChip" hidden><span>🏁 <b id="destChipName"></b><br><small id="destChipInfo"></small></span><button type="button" id="destClear" aria-label="Retirer la destination">✕</button></div>
   <button class="btn" id="start">Démarrer le copilote</button>
+  <button class="btn ghost sleepbtn" id="sleepBtn" type="button">😴 Surveiller mon sommeil (caméra avant seule)</button>
   <button class="btn ghost" id="destBtn" type="button">🧭 Choisir ma destination</button>
   <p class="status" id="status">Préparation de la détection…</p>
 
@@ -292,6 +298,7 @@ a.link{text-align:center}
   <div class="navmap" id="navMap" hidden></div>
   <div class="drowsy" id="drowsyAlarm" hidden><b>RÉVEILLEZ-VOUS !</b><span>Arrêtez-vous dès que possible pour vous reposer.</span></div>
   <div class="dnote" id="drowsyNote" hidden></div>
+  <div class="sleepnote" id="sleepNote" hidden><b>😴 Mode sommeil</b><span id="sleepTxt">Placez le téléphone face à vous : votre visage doit être bien visible.</span><small>La route n'est pas surveillée dans ce mode.</small></div>
   <div class="prep" id="prep" hidden><div class="spinner"></div><b>Préparation de la détection…</b><span>La première fois peut prendre jusqu'à 30 secondes. Ne quittez pas l'application.</span></div>
   <button class="soundbtn" id="soundBtn" type="button" hidden>🔊 Touchez ici pour activer le son</button>
   <div class="controls"><button class="mute" id="muteBtn">Couper le son</button><button class="stop" id="stopBtn">Arrêter</button></div>
@@ -529,6 +536,7 @@ const $=id=>document.getElementById(id);
 const vid=$("vid"), cv=$("cv"), ctx=cv.getContext("2d");
 const NAMES={car:"Voiture",truck:"Camion",bus:"Bus",motorcycle:"Moto",bicycle:"Vélo",person:"Piéton"};
 const COLORS={safe:"#3ccf7d",warn:"#ffb23d",danger:"#ff4d44"};
+let frontMode=false;
 let lastDetCount=0, lastErr="", detecting=false, lastDetOk=0, detErrors=0;
 let model=null, running=false, stream=null, audio=null, wake=null, muted=false, vehicle="car";
 let lastLevel="safe", lastBeep=0, lastSpeak=0, frames=0, fpsT=performance.now();
@@ -728,6 +736,7 @@ async function loop(){
   if(!running) return;
   // surveillance : aucune analyse réussie depuis 10 s alors que tout est prêt → on relance
   if(model&&modelReady&&vid.readyState>=2&&!vid.paused&&!detecting&&lastDetOk&&performance.now()-lastDetOk>10000) reinitModel("bloqué");
+  if(frontMode){ requestAnimationFrame(loop); return; }
   if(vid.readyState>=2&&!vid.paused&&model&&modelReady&&!detecting){
     const W=vid.videoWidth,H=vid.videoHeight;
     try{
@@ -782,9 +791,24 @@ $("start").onclick=async()=>{
   if(chosenDest){ startGuidance(); }
   else if(k&&k.startsWith("fin_")){ say(k); setTimeout(()=>say("active"),7000); } else say("active");
 };
+$("sleepBtn").onclick=async()=>{
+  if(!(await gate())) return;
+  try{ stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"user"},width:{ideal:640},height:{ideal:480}},audio:false}); }
+  catch(e){ $("status").textContent="La caméra avant est refusée. Autorisez-la dans les réglages du navigateur, puis réessayez."; return; }
+  frontMode=true; $("drive").classList.add("front");
+  vid.srcObject=stream; vid.loop=false; await vid.play().catch(()=>{});
+  await enterDrive(true); endedDuringTrip=false;
+  try{ ctx.clearRect(0,0,cv.width,cv.height); }catch(e){}
+  $("prep").hidden=true; $("msg").textContent="Mode sommeil"; $("sleepNote").hidden=false; $("sleepNote").className="sleepnote";
+  const r=await Drowsy.startFrontOnly(stream,vid);
+  if(!r.ok){ $("sleepTxt").textContent="La détection du visage n'a pas pu démarrer. Arrêtez puis réessayez."; }
+  checkSound();
+  speak("Mode sommeil activé. La route n'est pas surveillée. Gardez votre visage visible.");
+  if(chosenDest) startGuidance();
+};
 $("pickBtn").onclick=async()=>{ if(await gate()) $("pick").click(); };
 $("pick").onchange=async e=>{const f=e.target.files[0]; if(!f) return; vid.srcObject=null; vid.src=URL.createObjectURL(f); vid.loop=true; await vid.play().catch(()=>{}); await enterDrive();};
-$("stopBtn").onclick=()=>{ $("prep").hidden=true; try{ Drowsy.stop(); }catch(e){} stopDrowsyAlarm(); $("eyeDot").hidden=true; $("drowsyNote").hidden=true; try{ Nav.stop(); }catch(e){} stopNavGps(); $("navBar").hidden=true; $("navMap").hidden=true;
+$("stopBtn").onclick=()=>{ $("prep").hidden=true; frontMode=false; $("drive").classList.remove("front"); $("sleepNote").hidden=true; try{ Drowsy.stop(); }catch(e){} stopDrowsyAlarm(); $("eyeDot").hidden=true; $("drowsyNote").hidden=true; try{ Nav.stop(); }catch(e){} stopNavGps(); $("navBar").hidden=true; $("navMap").hidden=true;
   running=false; endTrip(); try{ DashRec.stop(); }catch(e){}
   // laisse le temps au dernier morceau de vidéo d'être enregistré avant de couper la caméra
   const st=stream; stream=null; if(st) setTimeout(()=>st.getTracks().forEach(t=>t.stop()),800);
@@ -857,6 +881,10 @@ Drowsy.setHooks({
   onAlarm:()=>startDrowsyAlarm(),
   onAlarmEnd:()=>stopDrowsyAlarm(),
   onState:st=>{ const d=$("eyeDot"); if(!running){ d.hidden=true; return; }
+    if(frontMode){ const n=$("sleepNote"), t=$("sleepTxt");
+      if(st.status==="noface"||st.status==="starting"){ n.className="sleepnote warn"; t.textContent="Visage non visible : placez le téléphone face à vous, avec un peu de lumière."; }
+      else if(st.status==="learning"){ n.className="sleepnote"; t.textContent="Apprentissage de vos yeux… regardez normalement devant vous."; }
+      else if(st.status==="watching"){ n.className="sleepnote ok"; t.textContent="✅ Yeux surveillés. Bonne route, restez vigilant."; } }
     d.hidden=!(st.status==="watching"||st.status==="learning"||st.status==="noface"||st.status==="starting");
     d.className="eye "+(st.alarm?"bad":st.status==="watching"?"ok":"warn");
     d.title=st.status==="noface"?"Visage non visible":st.status==="learning"?"Apprentissage de vos yeux…":"Yeux surveillés"; }

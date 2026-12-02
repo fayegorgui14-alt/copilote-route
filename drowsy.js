@@ -2,7 +2,7 @@
 // Principe : on mesure l'ouverture des yeux (« rapport d'aspect de l'œil ») sur les 68 points du visage.
 // Si les yeux restent fermés plus de 1,5 s → alarme forte jusqu'à ce qu'ils se rouvrent.
 (function () {
-  let faceapi = null, loading = null, video = null, stream = null, timer = null, active = false;
+  let faceapi = null, loading = null, video = null, stream = null, timer = null, active = false, external = false;
   let hooks = { onState() {}, onAlarm() {}, onAlarmEnd() {} };
   const st = { status: "off", ear: null, open: null, closedSince: 0, alarm: false, lastFace: 0, samples: [] };
 
@@ -85,8 +85,21 @@
     timer = setTimeout(tick, Math.max(120, 300 - spent));
   }
 
+  // Mode « caméra avant seule » : le flux et la vidéo appartiennent à l'application (on ne les coupe pas ici)
+  async function startFrontOnly(frontStream, videoEl) {
+    stop();
+    st.status = "starting"; hooks.onState(st);
+    try { await load(); } catch (e) { st.status = "error"; hooks.onState(st); return { ok: false }; }
+    external = true; stream = frontStream; video = videoEl;
+    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0;
+    active = true; st.status = "learning"; hooks.onState(st);
+    tick();
+    return { ok: true };
+  }
+
   function stop() {
     active = false; clearTimeout(timer); timer = null;
+    if (external) { stream = null; video = null; external = false; }
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
     if (video) { video.srcObject = null; video.remove(); video = null; }
     if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); }
@@ -107,5 +120,5 @@
     finally { if (road) road.getTracks().forEach(t => t.stop()); if (v) v.srcObject = null; }
   }
 
-  window.Drowsy = { load, start, stop, testPhone, ear, state: st, setHooks(h) { hooks = Object.assign(hooks, h); }, get active() { return active; } };
+  window.Drowsy = { load, start, startFrontOnly, stop, testPhone, ear, state: st, setHooks(h) { hooks = Object.assign(hooks, h); }, get active() { return active; } };
 })();
