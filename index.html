@@ -7,7 +7,6 @@
 <title>Copilote Route</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="lib/leaflet/leaflet.css">
-<script type="importmap">{"imports":{"@tensorflow/tfjs/dist/index.js":"./lib/face/tf-shim.js","@tensorflow/tfjs-backend-webgl/dist/index.js":"./lib/face/empty-shim.js","@tensorflow/tfjs-backend-wasm/dist/index.js":"./lib/face/empty-shim.js"}}</script>
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
@@ -879,6 +878,8 @@ function startDrowsyAlarm(){
 function stopDrowsyAlarm(){ clearInterval(drowsyBeep); drowsyBeep=null; $("drowsyAlarm").hidden=true; }
 Drowsy.setHooks({
   onAlarm:()=>startDrowsyAlarm(),
+  onFaceLost:()=>{ if(!running) return; const was=muted; muted=false; beep(1600); setTimeout(()=>{ const w=muted; muted=false; beep(1600); muted=w; },220); muted=was;
+    try{navigator.vibrate&&navigator.vibrate(300);}catch(e){} speak("Attention ! Relevez la tête. Votre visage n'est plus visible."); lastSpeak=performance.now(); },
   onAlarmEnd:()=>stopDrowsyAlarm(),
   onState:st=>{ const d=$("eyeDot"); if(!running){ d.hidden=true; return; }
     if(frontMode){ const n=$("sleepNote"), t=$("sleepTxt");

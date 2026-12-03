@@ -27,9 +27,10 @@ GPS incrusté sur les vidéos, alerte d'excès de vitesse, démarrage automatiqu
 - `nav.js` : navigation (Leaflet dans `lib/leaflet/`, recherche Nominatim, itinéraire OSRM, guidage vocal FR).
   Serveurs réglables dans config.js (NAV_TILES, NAV_GEOCODER, NAV_ROUTER). Par défaut : serveurs publics gratuits,
   réservés aux essais → passer à un fournisseur (MapTiler, OpenRouteService, Geoapify…) avant de nombreux clients.
-- `drowsy.js` : surveillance des yeux (somnolence) avec la caméra avant du même téléphone — face-api (`lib/face/`,
-  modèles tiny), relié à window.tf via une import map (`lib/face/tf-shim.js`). Seuil : yeux < 72 % de l'ouverture
-  habituelle pendant 1,5 s. Ne marche que si le téléphone accepte 2 caméras en même temps (test dans les réglages).
+- `drowsy.js` : surveillance des yeux (somnolence) — MediaPipe Face Landmarker (`lib/mp/` : vision_bundle.mjs, wasm,
+  face_landmarker.task copié depuis le paquet npm ugx-face-liveness-react, sha256 64184e22…). Fermé si score
+  eyeBlink moyen > 0,45 ou ouverture < 60 % de l'habitude, pendant 1,5 s → alarme. Tête qui tombe (visage perdu > 3,5 s)
+  → avertissement. Le mode route + yeux ne marche que si le téléphone accepte 2 caméras (test dans les réglages).
   Mode « Surveiller mon sommeil » (bouton accueil, `frontMode`) : caméra avant seule, route NON surveillée,
   pas d'enregistrement vidéo ; guidage et alerte de vitesse restent actifs.
 - `sw.js` : fonctionnement hors ligne — incrémenter `CACHE` (copilote-vN) à chaque publication

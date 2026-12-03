@@ -6,20 +6,28 @@
   let hooks = { onState() {}, onAlarm() {}, onAlarmEnd() {} };
   const st = { status: "off", ear: null, open: null, closedSince: 0, alarm: false, lastFace: 0, samples: [] };
 
+  // Moteur : MediaPipe Face Landmarker (Google), avec les scores « clignement œil gauche / droit » (0 = ouvert, 1 = fermé).
+  let lm = null;
   async function load() {
-    if (faceapi) return faceapi;
+    if (lm) return lm;
     if (loading) return loading;
     loading = (async () => {
-      const m = await import("./lib/face/face-api.esm-nobundle.js");
-      await m.nets.tinyFaceDetector.loadFromUri("lib/face/model");
-      await m.nets.faceLandmark68TinyNet.loadFromUri("lib/face/model");
-      faceapi = m; return m;
+      const vision = await import("./lib/mp/vision_bundle.mjs");
+      const fileset = await vision.FilesetResolver.forVisionTasks(new URL("lib/mp/wasm", location.href).href);
+      const opts = d => ({ baseOptions: { modelAssetPath: new URL("lib/mp/face_landmarker.task", location.href).href, delegate: d },
+        runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true, minFaceDetectionConfidence: 0.4, minFacePresenceConfidence: 0.4, minTrackingConfidence: 0.4 });
+      try { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU")); }
+      catch (e) { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU")); }
+      faceapi = true; return lm;
     })();
     try { return await loading; } finally { loading = null; }
   }
 
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   function ear(p) { return (dist(p[1], p[5]) + dist(p[2], p[4])) / (2 * dist(p[0], p[3]) || 1); }
+  // ouverture des yeux mesurée aussi sur les points du contour (sécurité si les scores manquent)
+  const L_EYE = [33, 160, 158, 133, 153, 144], R_EYE = [362, 385, 387, 263, 373, 380];
+  function earMesh(pts) { const g = ix => ix.map(i => pts[i]); return (ear(g(L_EYE)) + ear(g(R_EYE))) / 2; }
 
   // Essaie d'ouvrir la caméra avant en plus de la caméra arrière, et vérifie que la route n'est pas coupée.
   async function openFront(roadStream, roadVideo) {
@@ -47,42 +55,50 @@
     video = document.createElement("video"); video.muted = true; video.playsInline = true; video.setAttribute("playsinline", "");
     video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0";
     document.body.appendChild(video); video.srcObject = stream; await video.play().catch(() => {});
-    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0;
+    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false;
     active = true; st.status = "watching"; hooks.onState(st);
     tick();
     return { ok: true };
   }
 
+  let lastTs = 0;
   async function tick() {
     if (!active) return;
     const t = performance.now();
     try {
-      if (video && video.readyState >= 2) {
-        const res = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 })).withFaceLandmarks(true);
+      if (video && video.readyState >= 2 && lm) {
+        let ts = performance.now(); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
+        const res = lm.detectForVideo(video, ts);
         const now = performance.now();
-        if (res && res.landmarks) {
-          const pts = res.landmarks.positions;
-          const e = (ear(pts.slice(36, 42)) + ear(pts.slice(42, 48))) / 2;
-          st.ear = e; st.lastFace = now;
-          // valeur « yeux ouverts » propre à ce chauffeur (apprise en continu)
-          st.samples.push(e); if (st.samples.length > 120) st.samples.shift();
-          if (st.samples.length >= 15) { const s = st.samples.slice().sort((a, b) => a - b); st.open = s[Math.floor(s.length * 0.8)]; }
-          // yeux considérés fermés sous 72 % de leur ouverture habituelle (un clignement normal dure < 0,4 s)
-          const closed = st.open != null && e < st.open * 0.72;
+        if (res && res.faceLandmarks && res.faceLandmarks.length) {
+          let blink = null;
+          const bs = res.faceBlendshapes && res.faceBlendshapes[0] && res.faceBlendshapes[0].categories;
+          if (bs) { const g = n => { const c = bs.find(x => x.categoryName === n); return c ? c.score : 0; }; blink = (g("eyeBlinkLeft") + g("eyeBlinkRight")) / 2; }
+          const e = earMesh(res.faceLandmarks[0]);
+          st.ear = e; st.blink = blink; st.lastFace = now; st.faceSeen = true;
+          // ouverture habituelle du chauffeur (apprise en continu)
+          st.samples.push(e); if (st.samples.length > 150) st.samples.shift();
+          if (st.samples.length >= 8) { const sorted = st.samples.slice().sort((a, b) => a - b); st.open = sorted[Math.floor(sorted.length * 0.8)]; }
+          // fermé si le score de clignement est élevé, ou si l'œil est nettement moins ouvert que d'habitude
+          const closed = (blink != null && blink > 0.45) || (st.open != null && e < st.open * 0.6);
           if (closed) { if (!st.closedSince) { st.closedSince = now; st.closedN = 0; } st.closedN++; st.openN = 0; }
           else { st.openN = (st.openN || 0) + 1; if (st.openN >= 2) { st.closedSince = 0; if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); } } }
-          if (st.closedSince && now - st.closedSince > 1500 && st.closedN >= 4 && !st.alarm) { st.alarm = true; hooks.onAlarm(st); }
-          st.status = st.open == null ? "learning" : "watching";
+          if (st.closedSince && now - st.closedSince > 1500 && st.closedN >= 3 && !st.alarm) { st.alarm = true; hooks.onAlarm(st); }
+          st.status = st.samples.length < 8 ? "learning" : "watching";
         } else {
-          st.ear = null;
-          // visage invisible : on ne déclenche pas d'alarme (le chauffeur regarde peut-être ailleurs)
-          if (now - st.lastFace > 2500) { st.status = "noface"; st.closedSince = 0; if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); } }
+          st.ear = null; st.blink = null;
+          if (now - st.lastFace > 2500) {
+            // la tête tombe ou se détourne longtemps : avertissement (si le visage avait été vu)
+            if (st.faceSeen && now - st.lastFace > 3500 && !st.lostWarned) { st.lostWarned = true; hooks.onFaceLost && hooks.onFaceLost(st); }
+            st.status = "noface"; st.closedSince = 0; if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); }
+          }
         }
+        if (res && res.faceLandmarks && res.faceLandmarks.length) st.lostWarned = false;
         hooks.onState(st);
       }
-    } catch (e) {}
+    } catch (e) { st.error = String(e && e.message || e); }
     const spent = performance.now() - t;
-    timer = setTimeout(tick, Math.max(120, 300 - spent));
+    timer = setTimeout(tick, Math.max(60, 150 - spent));
   }
 
   // Mode « caméra avant seule » : le flux et la vidéo appartiennent à l'application (on ne les coupe pas ici)
@@ -91,7 +107,7 @@
     st.status = "starting"; hooks.onState(st);
     try { await load(); } catch (e) { st.status = "error"; hooks.onState(st); return { ok: false }; }
     external = true; stream = frontStream; video = videoEl;
-    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0;
+    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false;
     active = true; st.status = "learning"; hooks.onState(st);
     tick();
     return { ok: true };
