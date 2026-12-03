@@ -7,7 +7,14 @@
   const st = { status: "off", ear: null, open: null, closedSince: 0, alarm: false, lastFace: 0, samples: [] };
 
   // Moteur : MediaPipe Face Landmarker (Google), avec les scores « clignement œil gauche / droit » (0 = ouvert, 1 = fermé).
-  let lm = null;
+  let lm = null, visionMod = null, filesetRef = null, optsRef = null, errCount = 0;
+  // Si la carte graphique du téléphone pose problème : on repasse sur le processeur (plus lent mais fiable)
+  async function fallbackCpu() {
+    try { localStorage.setItem("copilote-mp-cpu", "1"); } catch (e) {}
+    try { lm && lm.close && lm.close(); } catch (e) {}
+    lm = null; st.engine = "CPU (secours)";
+    try { lm = await visionMod.FaceLandmarker.createFromOptions(filesetRef, optsRef("CPU")); } catch (e) { st.error = "Moteur indisponible : " + (e && e.message || e); }
+  }
   async function load() {
     if (lm) return lm;
     if (loading) return loading;
@@ -16,8 +23,10 @@
       const fileset = await vision.FilesetResolver.forVisionTasks(new URL("lib/mp/wasm", location.href).href);
       const opts = d => ({ baseOptions: { modelAssetPath: new URL("lib/mp/face_landmarker.task", location.href).href, delegate: d },
         runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true, minFaceDetectionConfidence: 0.4, minFacePresenceConfidence: 0.4, minTrackingConfidence: 0.4 });
-      try { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU")); }
-      catch (e) { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU")); }
+      const forceCpu = (() => { try { return localStorage.getItem("copilote-mp-cpu") === "1"; } catch (e) { return false; } })();
+      if (!forceCpu) { try { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU")); st.engine = "GPU"; } catch (e) { lm = null; } }
+      if (!lm) { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU")); st.engine = "CPU"; }
+      visionMod = vision; filesetRef = fileset; optsRef = opts;
       faceapi = true; return lm;
     })();
     try { return await loading; } finally { loading = null; }
@@ -69,6 +78,7 @@
       if (video && video.readyState >= 2 && lm) {
         let ts = performance.now(); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
         const res = lm.detectForVideo(video, ts);
+        errCount = 0; st.error = ""; st.frames = (st.frames || 0) + 1;
         const now = performance.now();
         if (res && res.faceLandmarks && res.faceLandmarks.length) {
           let blink = null;
@@ -96,7 +106,11 @@
         if (res && res.faceLandmarks && res.faceLandmarks.length) st.lostWarned = false;
         hooks.onState(st);
       }
-    } catch (e) { st.error = String(e && e.message || e); }
+    } catch (e) {
+      st.error = String(e && e.message || e).slice(0, 90); errCount++;
+      if (errCount >= 3 && st.engine === "GPU") { errCount = 0; await fallbackCpu(); }
+      hooks.onState(st);
+    }
     const spent = performance.now() - t;
     timer = setTimeout(tick, Math.max(60, 150 - spent));
   }
@@ -105,7 +119,7 @@
   async function startFrontOnly(frontStream, videoEl) {
     stop();
     st.status = "starting"; hooks.onState(st);
-    try { await load(); } catch (e) { st.status = "error"; hooks.onState(st); return { ok: false }; }
+    try { await load(); } catch (e) { st.status = "error"; st.error = "Chargement impossible : " + String(e && e.message || e).slice(0, 90); hooks.onState(st); return { ok: false, error: st.error }; }
     external = true; stream = frontStream; video = videoEl;
     st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false;
     active = true; st.status = "learning"; hooks.onState(st);

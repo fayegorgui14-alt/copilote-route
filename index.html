@@ -93,7 +93,8 @@ a.link{text-align:center}
 .sleepbtn{border-color:#ffb23d;color:#ffcf7a}
 .drive.front video{transform:scaleX(-1)}
 .sleepnote{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);z-index:3;background:rgba(10,14,20,.82);color:#fff;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;text-align:center}
-.sleepnote b{font-size:1.15rem} .sleepnote small{color:#ffcf7a;font-weight:700}
+.sleepnote b{font-size:1.15rem}
+.sleepnote .diag{font-style:normal;font-family:ui-monospace,monospace;font-size:.72rem;color:#cfd7df;opacity:.9} .sleepnote small{color:#ffcf7a;font-weight:700}
 .sleepnote.ok{background:rgba(15,81,50,.88)} .sleepnote.warn{background:rgba(120,80,0,.9)}
 .dnote{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);z-index:3;background:rgba(0,0,0,.8);color:#fff;border-radius:12px;padding:10px 12px;font-size:.9rem}
 .prep{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.75);color:#fff;padding:18px 20px;border-radius:14px;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;width:min(86%,340px);z-index:4}
@@ -297,7 +298,7 @@ a.link{text-align:center}
   <div class="navmap" id="navMap" hidden></div>
   <div class="drowsy" id="drowsyAlarm" hidden><b>RÉVEILLEZ-VOUS !</b><span>Arrêtez-vous dès que possible pour vous reposer.</span></div>
   <div class="dnote" id="drowsyNote" hidden></div>
-  <div class="sleepnote" id="sleepNote" hidden><b>😴 Mode sommeil</b><span id="sleepTxt">Placez le téléphone face à vous : votre visage doit être bien visible.</span><small>La route n'est pas surveillée dans ce mode.</small></div>
+  <div class="sleepnote" id="sleepNote" hidden><b>😴 Mode sommeil</b><span id="sleepTxt">Placez le téléphone face à vous : votre visage doit être bien visible.</span><small>La route n'est pas surveillée dans ce mode.</small><em class="diag" id="sleepDiag"></em></div>
   <div class="prep" id="prep" hidden><div class="spinner"></div><b>Préparation de la détection…</b><span>La première fois peut prendre jusqu'à 30 secondes. Ne quittez pas l'application.</span></div>
   <button class="soundbtn" id="soundBtn" type="button" hidden>🔊 Touchez ici pour activer le son</button>
   <div class="controls"><button class="mute" id="muteBtn">Couper le son</button><button class="stop" id="stopBtn">Arrêter</button></div>
@@ -800,7 +801,7 @@ $("sleepBtn").onclick=async()=>{
   try{ ctx.clearRect(0,0,cv.width,cv.height); }catch(e){}
   $("prep").hidden=true; $("msg").textContent="Mode sommeil"; $("sleepNote").hidden=false; $("sleepNote").className="sleepnote";
   const r=await Drowsy.startFrontOnly(stream,vid);
-  if(!r.ok){ $("sleepTxt").textContent="La détection du visage n'a pas pu démarrer. Arrêtez puis réessayez."; }
+  if(!r.ok){ $("sleepTxt").textContent="La détection du visage n'a pas pu démarrer. Arrêtez puis réessayez."; $("sleepDiag").textContent=r.error||Drowsy.state.error||""; }
   checkSound();
   speak("Mode sommeil activé. La route n'est pas surveillée. Gardez votre visage visible.");
   if(chosenDest) startGuidance();
@@ -885,7 +886,10 @@ Drowsy.setHooks({
     if(frontMode){ const n=$("sleepNote"), t=$("sleepTxt");
       if(st.status==="noface"||st.status==="starting"){ n.className="sleepnote warn"; t.textContent="Visage non visible : placez le téléphone face à vous, avec un peu de lumière."; }
       else if(st.status==="learning"){ n.className="sleepnote"; t.textContent="Apprentissage de vos yeux… regardez normalement devant vous."; }
-      else if(st.status==="watching"){ n.className="sleepnote ok"; t.textContent="✅ Yeux surveillés. Bonne route, restez vigilant."; } }
+      else if(st.status==="watching"){ n.className="sleepnote ok"; t.textContent="✅ Yeux surveillés. Bonne route, restez vigilant."; }
+      if(st.status==="error"){ n.className="sleepnote warn"; t.textContent="La détection du visage n'a pas pu démarrer."; }
+      // diagnostic : moteur, analyses, visage, score de fermeture des yeux (0 = ouverts, 1 = fermés)
+      $("sleepDiag").textContent=`moteur ${st.engine||"…"} · analyses ${st.frames||0} · visage ${st.ear!=null?"oui":"non"} · yeux ${st.blink!=null?st.blink.toFixed(2):"-"}`+(st.error?` · erreur : ${st.error}`:""); }
     d.hidden=!(st.status==="watching"||st.status==="learning"||st.status==="noface"||st.status==="starting");
     d.className="eye "+(st.alarm?"bad":st.status==="watching"?"ok":"warn");
     d.title=st.status==="noface"?"Visage non visible":st.status==="learning"?"Apprentissage de vos yeux…":"Yeux surveillés"; }
