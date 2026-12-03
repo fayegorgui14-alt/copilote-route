@@ -22,7 +22,7 @@
       const vision = await import("./lib/mp/vision_bundle.mjs");
       const fileset = await vision.FilesetResolver.forVisionTasks(new URL("lib/mp/wasm", location.href).href);
       const opts = d => ({ baseOptions: { modelAssetPath: new URL("lib/mp/face_landmarker.task", location.href).href, delegate: d },
-        runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true, minFaceDetectionConfidence: 0.4, minFacePresenceConfidence: 0.4, minTrackingConfidence: 0.4 });
+        runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true, minFaceDetectionConfidence: 0.5, minFacePresenceConfidence: 0.65, minTrackingConfidence: 0.65 });
       const forceCpu = (() => { try { return localStorage.getItem("copilote-mp-cpu") === "1"; } catch (e) { return false; } })();
       if (!forceCpu) { try { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU")); st.engine = "GPU"; } catch (e) { lm = null; } }
       if (!lm) { lm = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU")); st.engine = "CPU"; }
@@ -64,10 +64,38 @@
     video = document.createElement("video"); video.muted = true; video.playsInline = true; video.setAttribute("playsinline", "");
     video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0";
     document.body.appendChild(video); video.srcObject = stream; await video.play().catch(() => {});
-    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false;
+    st.samples = []; st.cs = []; st.ps = []; st.ys = []; st.open = st.cBase = st.pBase = st.yBase = null; st.closedSince = 0; st.turnSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false; st.turnWarned = false;
     active = true; st.status = "watching"; hooks.onState(st);
     tick();
     return { ok: true };
+  }
+
+  // Sensibilité (réglage « Sensibilité de la surveillance ») : délais avant alarme
+  function sens() {
+    let v = "elevee"; try { v = localStorage.getItem("copilote-sleep-sens") || "elevee"; } catch (e) {}
+    return v === "normale" ? { closedMs: 1500, lostMs: 2500, turnMs: 3500 } : v === "max" ? { closedMs: 700, lostMs: 1000, turnMs: 1800 } : { closedMs: 1000, lostMs: 1500, turnMs: 2500 };
+  }
+  const cvs = document.createElement("canvas"); cvs.width = 64; cvs.height = 32;
+  const cx2 = cvs.getContext("2d", { willReadFrequently: true });
+  function stdLum(x0, y0, x1, y1) {
+    const W = video.videoWidth, H = video.videoHeight; if (!W || !H) return null;
+    const sx = Math.max(0, x0 * W), sy = Math.max(0, y0 * H), sw = Math.min(W - sx, (x1 - x0) * W), sh = Math.min(H - sy, (y1 - y0) * H);
+    if (sw < 4 || sh < 4) return null;
+    cx2.drawImage(video, sx, sy, sw, sh, 0, 0, 64, 32);
+    const d = cx2.getImageData(0, 0, 64, 32).data; let m = 0, m2 = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) { const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; m += l; m2 += l * l; n++; }
+    m /= n; return Math.sqrt(Math.max(0, m2 / n - m * m));
+  }
+  function eyeContrast(P) {
+    try {
+      const box = ix => { const xs = ix.map(i => P[i].x), ys = ix.map(i => P[i].y); const w = Math.max(...xs) - Math.min(...xs);
+        return [Math.min(...xs) - w * 0.15, Math.min(...ys) - w * 0.25, Math.max(...xs) + w * 0.15, Math.max(...ys) + w * 0.25]; };
+      const l = stdLum(...box([33, 133, 159, 145, 160, 144])), r = stdLum(...box([362, 263, 386, 374, 385, 380]));
+      // zone de référence : joues et bas du visage (contraste « normal » de la peau sous la même lumière)
+      const ref = stdLum(P[234].x, P[1].y, P[454].x, P[152].y);
+      if (l == null || r == null || !ref) return null;
+      return ((l + r) / 2) / Math.max(4, ref);
+    } catch (e) { return null; }
   }
 
   let lastTs = 0;
@@ -81,26 +109,53 @@
         errCount = 0; st.error = ""; st.frames = (st.frames || 0) + 1;
         const now = performance.now();
         if (res && res.faceLandmarks && res.faceLandmarks.length) {
+          const P = res.faceLandmarks[0];
           let blink = null;
           const bs = res.faceBlendshapes && res.faceBlendshapes[0] && res.faceBlendshapes[0].categories;
           if (bs) { const g = n => { const c = bs.find(x => x.categoryName === n); return c ? c.score : 0; }; blink = (g("eyeBlinkLeft") + g("eyeBlinkRight")) / 2; }
-          const e = earMesh(res.faceLandmarks[0]);
-          st.ear = e; st.blink = blink; st.lastFace = now; st.faceSeen = true;
-          // ouverture habituelle du chauffeur (apprise en continu)
-          st.samples.push(e); if (st.samples.length > 150) st.samples.shift();
-          if (st.samples.length >= 8) { const sorted = st.samples.slice().sort((a, b) => a - b); st.open = sorted[Math.floor(sorted.length * 0.8)]; }
-          // fermé si le score de clignement est élevé, ou si l'œil est nettement moins ouvert que d'habitude
-          const closed = (blink != null && blink > 0.45) || (st.open != null && e < st.open * 0.6);
-          if (closed) { if (!st.closedSince) { st.closedSince = now; st.closedN = 0; } st.closedN++; st.openN = 0; }
+          const e = earMesh(P);
+          // contraste de la zone des yeux comparé au reste du visage (un œil ouvert est très contrasté ; une main ou une paupière non)
+          const eyeC = eyeContrast(P);
+          // position de la tête : nez par rapport aux yeux et au menton (tête qui tombe), et aux joues (tête tournée)
+          const eyeMidY = (P[33].y + P[263].y) / 2, faceH = Math.max(1e-3, P[152].y - eyeMidY);
+          const pitch = (P[1].y - eyeMidY) / faceH;
+          const yaw = (P[1].x - P[234].x) / Math.max(1e-3, P[454].x - P[234].x);
+          st.ear = e; st.blink = blink; st.lastFace = now; st.faceSeen = true; st.eyeC = eyeC;
+          // apprentissage des valeurs habituelles du chauffeur (yeux ouverts, tête droite)
+          if (!(blink != null && blink > 0.35)) {
+            st.samples.push(e); if (st.samples.length > 150) st.samples.shift();
+            if (eyeC != null) { st.cs.push(eyeC); if (st.cs.length > 150) st.cs.shift(); }
+            st.ps.push(pitch); if (st.ps.length > 150) st.ps.shift();
+            st.ys.push(yaw); if (st.ys.length > 150) st.ys.shift();
+          }
+          const q = (a, f) => { const s2 = a.slice().sort((x, y) => x - y); return s2[Math.floor(s2.length * f)]; };
+          if (st.samples.length >= 8) st.open = q(st.samples, 0.8);
+          if (st.cs.length >= 8) st.cBase = q(st.cs, 0.7);
+          if (st.ps.length >= 8) { st.pBase = q(st.ps, 0.5); st.yBase = q(st.ys, 0.5); }
+          const learned = st.samples.length >= 8;
+          // 1) yeux fermés OU cachés
+          const closed = (blink != null && blink > 0.4) || (st.open != null && e < st.open * 0.62)
+            || (st.cBase != null && eyeC != null && eyeC < st.cBase * 0.5);
+          // 2) tête qui tombe (en avant) ou fortement penchée
+          const headDown = learned && st.pBase != null && pitch - st.pBase > 0.12;
+          // 3) tête tournée sur le côté
+          const turned = learned && st.yBase != null && Math.abs(yaw - st.yBase) > 0.2;
+          const danger = closed || headDown;
+          if (danger) { if (!st.closedSince) { st.closedSince = now; st.closedN = 0; } st.closedN++; st.openN = 0; st.why = closed ? "eyes" : "head"; }
           else { st.openN = (st.openN || 0) + 1; if (st.openN >= 2) { st.closedSince = 0; if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); } } }
-          if (st.closedSince && now - st.closedSince > 1500 && st.closedN >= 3 && !st.alarm) { st.alarm = true; hooks.onAlarm(st); }
-          st.status = st.samples.length < 8 ? "learning" : "watching";
+          if (st.closedSince && now - st.closedSince > sens().closedMs && st.closedN >= 3 && !st.alarm) { st.alarm = true; hooks.onAlarm(st); }
+          if (turned) { if (!st.turnSince) st.turnSince = now; if (now - st.turnSince > sens().turnMs && !st.turnWarned) { st.turnWarned = true; hooks.onLookAway && hooks.onLookAway(st); } }
+          else { st.turnSince = 0; st.turnWarned = false; }
+          st.status = learned ? "watching" : "learning";
         } else {
-          st.ear = null; st.blink = null;
-          if (now - st.lastFace > 2500) {
-            // la tête tombe ou se détourne longtemps : avertissement (si le visage avait été vu)
-            if (st.faceSeen && now - st.lastFace > 3500 && !st.lostWarned) { st.lostWarned = true; hooks.onFaceLost && hooks.onFaceLost(st); }
-            st.status = "noface"; st.closedSince = 0; if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); }
+          st.ear = null; st.blink = null; st.eyeC = null;
+          if (st.alarm && st.why !== "lost") { /* l'alarme continue : visage perdu juste après des yeux fermés */ }
+          if (now - st.lastFace > 600) {
+            st.status = "noface";
+            // visage perdu (main devant, tête qui tombe, regard ailleurs) : avertissement rapide si le visage avait été vu
+            if (st.faceSeen && now - st.lastFace > sens().lostMs && !st.lostWarned) { st.lostWarned = true; hooks.onFaceLost && hooks.onFaceLost(st); }
+            if (st.alarm && now - st.lastFace > 4000) { st.alarm = false; hooks.onAlarmEnd(st); }
+            st.closedSince = 0;
           }
         }
         if (res && res.faceLandmarks && res.faceLandmarks.length) st.lostWarned = false;
@@ -121,7 +176,7 @@
     st.status = "starting"; hooks.onState(st);
     try { await load(); } catch (e) { st.status = "error"; st.error = "Chargement impossible : " + String(e && e.message || e).slice(0, 90); hooks.onState(st); return { ok: false, error: st.error }; }
     external = true; stream = frontStream; video = videoEl;
-    st.samples = []; st.open = null; st.closedSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false;
+    st.samples = []; st.cs = []; st.ps = []; st.ys = []; st.open = st.cBase = st.pBase = st.yBase = null; st.closedSince = 0; st.turnSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false; st.turnWarned = false;
     active = true; st.status = "learning"; hooks.onState(st);
     tick();
     return { ok: true };

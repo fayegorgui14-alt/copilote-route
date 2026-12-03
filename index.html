@@ -215,6 +215,9 @@ a.link{text-align:center}
     </label>
     <label class="switch" for="drowsyOn">Surveillance des yeux (somnolence)<input type="checkbox" id="drowsyOn"></label>
     <p class="hint">La caméra avant surveille les yeux du chauffeur. S'ils restent fermés plus de 1,5 seconde, une alarme forte sonne. Tous les téléphones ne permettent pas d'utiliser les deux caméras en même temps : testez le vôtre.</p>
+    <label class="field" for="sleepSens">Sensibilité de la surveillance des yeux
+      <select id="sleepSens"><option value="normale">Normale : alarme après 1,5 s</option><option value="elevee">Élevée : alarme après 1 s (conseillé)</option><option value="max">Maximale : alarme après 0,7 s</option></select>
+    </label>
     <button class="btn ghost" type="button" id="drowsyTest">Tester mon téléphone</button>
     <p class="hint" id="drowsyTestRes" role="status"></p>
     <label class="switch" for="autoStart">Démarrer automatiquement à l'ouverture<input type="checkbox" id="autoStart"></label>
@@ -861,6 +864,7 @@ $("cdCancel").onclick=()=>{ clearInterval(cdTimer); $("countdown").hidden=true; 
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") setTimeout(maybeAutoStart,800); });
 
 /* ======== Surveillance des yeux ======== */
+$("sleepSens").value=getSet("copilote-sleep-sens","elevee"); $("sleepSens").onchange=()=>setSet("copilote-sleep-sens",$("sleepSens").value);
 $("drowsyOn").checked=getSet("copilote-drowsy","0")==="1";
 $("drowsyOn").onchange=()=>{ setSet("copilote-drowsy",$("drowsyOn").checked?"1":"0"); if($("drowsyOn").checked) try{ Drowsy.load(); }catch(e){} };
 if($("drowsyOn").checked) setTimeout(()=>{ try{ Drowsy.load(); }catch(e){} },4000);
@@ -871,16 +875,20 @@ $("drowsyTest").onclick=async()=>{ const b=$("drowsyTest"), out=$("drowsyTestRes
   else { out.className="error"; out.textContent="❌ "+DROWSY_NO; setSet("copilote-dual","0"); } };
 let drowsyBeep=null, drowsySpeak=0;
 function startDrowsyAlarm(){
+  const head=Drowsy.state.why==="head";
+  $("drowsyAlarm").querySelector("b").textContent=head?"RELEVEZ LA TÊTE !":"RÉVEILLEZ-VOUS !";
   $("drowsyAlarm").hidden=false; logAlert("danger",{class:"drowsy",ttc:Infinity}); try{ DashRec.markDanger("drowsy"); }catch(e){}
   const ring=()=>{ const was=muted; muted=false; beep(2000); setTimeout(()=>{ const w2=muted; muted=false; beep(1500); muted=w2; },180); muted=was; try{navigator.vibrate&&navigator.vibrate([300,100,300]);}catch(e){}
-    const now=performance.now(); if(now-drowsySpeak>6000){ drowsySpeak=now; const was=muted; muted=false; speak("Réveillez-vous ! Arrêtez-vous pour vous reposer."); muted=was; lastSpeak=now; } };
+    const now=performance.now(); if(now-drowsySpeak>6000){ drowsySpeak=now; const was=muted; muted=false; speak(Drowsy.state.why==="head"?"Relevez la tête ! Arrêtez-vous pour vous reposer.":"Réveillez-vous ! Arrêtez-vous pour vous reposer."); muted=was; lastSpeak=now; } };
   ring(); clearInterval(drowsyBeep); drowsyBeep=setInterval(ring,700);
 }
 function stopDrowsyAlarm(){ clearInterval(drowsyBeep); drowsyBeep=null; $("drowsyAlarm").hidden=true; }
 Drowsy.setHooks({
   onAlarm:()=>startDrowsyAlarm(),
+  onLookAway:()=>{ if(!running) return; const was=muted; muted=false; beep(1300); muted=was; try{navigator.vibrate&&navigator.vibrate(200);}catch(e){}
+    speak("Regardez la route !"); lastSpeak=performance.now(); },
   onFaceLost:()=>{ if(!running) return; const was=muted; muted=false; beep(1600); setTimeout(()=>{ const w=muted; muted=false; beep(1600); muted=w; },220); muted=was;
-    try{navigator.vibrate&&navigator.vibrate(300);}catch(e){} speak("Attention ! Relevez la tête. Votre visage n'est plus visible."); lastSpeak=performance.now(); },
+    try{navigator.vibrate&&navigator.vibrate(300);}catch(e){} speak("Attention ! Votre visage n'est plus visible. Relevez la tête et regardez la route."); lastSpeak=performance.now(); },
   onAlarmEnd:()=>stopDrowsyAlarm(),
   onState:st=>{ const d=$("eyeDot"); if(!running){ d.hidden=true; return; }
     if(frontMode){ const n=$("sleepNote"), t=$("sleepTxt");
@@ -889,7 +897,7 @@ Drowsy.setHooks({
       else if(st.status==="watching"){ n.className="sleepnote ok"; t.textContent="✅ Yeux surveillés. Bonne route, restez vigilant."; }
       if(st.status==="error"){ n.className="sleepnote warn"; t.textContent="La détection du visage n'a pas pu démarrer."; }
       // diagnostic : moteur, analyses, visage, score de fermeture des yeux (0 = ouverts, 1 = fermés)
-      $("sleepDiag").textContent=`moteur ${st.engine||"…"} · analyses ${st.frames||0} · visage ${st.ear!=null?"oui":"non"} · yeux ${st.blink!=null?st.blink.toFixed(2):"-"}`+(st.error?` · erreur : ${st.error}`:""); }
+      $("sleepDiag").textContent=`moteur ${st.engine||"…"} · analyses ${st.frames||0} · visage ${st.ear!=null?"oui":"non"} · yeux ${st.blink!=null?st.blink.toFixed(2):"-"} · contraste ${st.eyeC!=null&&st.cBase?Math.round(100*st.eyeC/st.cBase)+"%":"-"}`+(st.error?` · erreur : ${st.error}`:""); }
     d.hidden=!(st.status==="watching"||st.status==="learning"||st.status==="noface"||st.status==="starting");
     d.className="eye "+(st.alarm?"bad":st.status==="watching"?"ok":"warn");
     d.title=st.status==="noface"?"Visage non visible":st.status==="learning"?"Apprentissage de vos yeux…":"Yeux surveillés"; }
