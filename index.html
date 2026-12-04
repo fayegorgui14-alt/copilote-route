@@ -202,6 +202,11 @@ a.link{text-align:center}
       <button aria-pressed="false" data-v="moto">Une moto</button>
     </div>
     <label class="switch" for="voice">Alertes vocales<input type="checkbox" id="voice" checked></label>
+    <label class="field">Voix utilisée
+      <select id="voiceSel"><option value="">Automatique</option></select>
+      <span class="hint">Si la voix est faible, essayez une autre voix puis touchez « Tester le son ».</span>
+    </label>
+    <button type="button" class="btn ghost" id="soundTest">🔊 Tester le son</button>
     <div class="field">Sensibilité des alertes
       <div class="seg3" id="sens">
         <button type="button" data-s="faible">Faible</button>
@@ -355,7 +360,7 @@ async function say(key,frText){
     }catch(e){}
   }
   const txt=frText||VOICE.fr[key]; if(!txt||!window.speechSynthesis) return;
-  try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(txt); u.lang="fr-FR"; u.rate=1.05; speechSynthesis.speak(u); }catch(e){}
+  try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(txt); u.lang="fr-FR"; try{const vv=frVoice(); if(vv) u.voice=vv;}catch(e){} u.rate=1.0; u.volume=1; speechSynthesis.speak(u); }catch(e){}
 }
 document.getElementById("lang").onclick=e=>{
   const b=e.target.closest("button"); if(!b) return; VOICE.lang=b.dataset.l;
@@ -678,10 +683,21 @@ function sceneLevel(items){
 }
 
 /* ----- Alertes ----- */
-function beep(freq){ if(muted||!audio) return; try{const o=audio.createOscillator(),g=audio.createGain();o.type="square";o.frequency.value=freq;o.connect(g);g.connect(audio.destination);const t=audio.currentTime;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.5,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.22);o.start(t);o.stop(t+0.25);}catch(e){} }
+function beep(freq){ if(muted||!audio) return; try{const o=audio.createOscillator(),g=audio.createGain();o.type="square";o.frequency.value=freq;o.connect(g);g.connect(audio.destination);const t=audio.currentTime;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(1,t+0.02);g.gain.setValueAtTime(1,t+0.2);g.gain.exponentialRampToValueAtTime(0.0001,t+0.3);o.start(t);o.stop(t+0.32);}catch(e){} }
 function speak(txt){
   if(VOICE.lang==="wo"&&!muted&&$("voice").checked){ const k=/Freinez/i.test(txt)?"freinez":/Attention/i.test(txt)?"attention":/activé/i.test(txt)?"active":null; if(k&&VOICE.clips[k]){ say(k); return; } }
-  if(muted||!$("voice").checked||!window.speechSynthesis) return; try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(txt);u.lang="fr-FR";u.rate=1.15;u.volume=1;speechSynthesis.speak(u);}catch(e){} }
+  if(muted||!$("voice").checked||!window.speechSynthesis) return; try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(txt);u.lang="fr-FR";const vv=frVoice();if(vv)u.voice=vv;u.rate=1.0;u.pitch=1.05;u.volume=1;speechSynthesis.speak(u);}catch(e){} }
+/* Choix de la voix française (certaines voix du téléphone sont plus fortes et plus claires que d'autres) */
+function frVoices(){ try{ return speechSynthesis.getVoices().filter(v=>/^fr/i.test(v.lang)); }catch(e){ return []; } }
+function frVoice(){ const L=frVoices(); if(!L.length) return null; let want=""; try{want=localStorage.getItem("copilote-voice")||"";}catch(e){}
+  return L.find(v=>v.name===want) || L.find(v=>/fr[-_]FR/i.test(v.lang)&&/google/i.test(v.name)) || L.find(v=>/fr[-_]FR/i.test(v.lang)&&v.localService) || L.find(v=>/fr[-_]FR/i.test(v.lang)) || L[0]; }
+function fillVoices(){ const sel=$("voiceSel"); if(!sel) return; const L=frVoices(); let want=""; try{want=localStorage.getItem("copilote-voice")||"";}catch(e){}
+  sel.innerHTML='<option value="">Automatique</option>'+L.map((v,i)=>`<option value="${v.name.replace(/"/g,"&quot;")}">Voix ${i+1} · ${v.name.replace(/</g,"")}</option>`).join(""); sel.value=L.some(v=>v.name===want)?want:""; }
+try{ fillVoices(); speechSynthesis.addEventListener&&speechSynthesis.addEventListener("voiceschanged",fillVoices); }catch(e){}
+$("voiceSel").onchange=e=>{ try{localStorage.setItem("copilote-voice",e.target.value);}catch(err){} $("soundTest").click(); };
+$("soundTest").onclick=()=>{ try{ audio=audio||new (window.AudioContext||window.webkitAudioContext)(); audio.resume(); }catch(e){}
+  const wm=muted, wv=$("voice").checked; muted=false; $("voice").checked=true; beep(1300); setTimeout(()=>{ beep(1300); },350);
+  setTimeout(()=>{ speak("Attention ! Voiture à 10 mètres. Freinez !"); muted=wm; $("voice").checked=wv; },800); };
 let lastInfoSpeak=0;
 function mots(m){ m=Math.round(m); return m<=1?"1 mètre":m+" mètres"; }
 function alertLevel(level,items){
