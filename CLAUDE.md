@@ -31,7 +31,8 @@ GPS incrusté sur les vidéos, alerte d'excès de vitesse, démarrage automatiqu
   face_landmarker.task copié depuis le paquet npm ugx-face-liveness-react, sha256 64184e22…). Alarme si : score
   eyeBlink > 0,4, ouverture < 62 % de l'habitude, contraste de la zone des yeux < 50 % (main devant), ou tête qui tombe
   (nez/yeux/menton). Délais selon le réglage copilote-sleep-sens (normale 1,5 s / élevée 1 s / max 0,7 s).
-  Visage perdu → avertissement (1,5 s par défaut) ; tête tournée → « Regardez la route ».
+  Visage perdu → avertissement (1,5 s par défaut) ; tête tournée (> 18° d'après la profondeur z des joues, ou nez décalé > 0,2)
+  → « Regardez la route » après 1,1 s (normale 1,8 s / max 0,7 s), répété toutes les 3 s ; la référence n'apprend pas pendant une tête tournée.
   Le mode route + yeux ne marche que si le téléphone accepte 2 caméras (test dans les réglages).
   Mode « Surveiller mon sommeil » (bouton accueil, `frontMode`) : caméra avant seule, route NON surveillée,
   pas d'enregistrement vidéo ; guidage et alerte de vitesse restent actifs.

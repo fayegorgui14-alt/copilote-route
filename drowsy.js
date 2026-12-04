@@ -64,7 +64,7 @@
     video = document.createElement("video"); video.muted = true; video.playsInline = true; video.setAttribute("playsinline", "");
     video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0";
     document.body.appendChild(video); video.srcObject = stream; await video.play().catch(() => {});
-    st.samples = []; st.cs = []; st.ps = []; st.ys = []; st.open = st.cBase = st.pBase = st.yBase = null; st.closedSince = 0; st.turnSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false; st.turnWarned = false;
+    st.samples = []; st.cs = []; st.ps = []; st.ys = []; st.yrs = []; st.open = st.cBase = st.pBase = st.yBase = st.yrBase = null; st.closedSince = 0; st.turnSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false; st.turnWarned = 0; st.turnN = 0;
     active = true; st.status = "watching"; hooks.onState(st);
     tick();
     return { ok: true };
@@ -73,7 +73,7 @@
   // Sensibilité (réglage « Sensibilité de la surveillance ») : délais avant alarme
   function sens() {
     let v = "elevee"; try { v = localStorage.getItem("copilote-sleep-sens") || "elevee"; } catch (e) {}
-    return v === "normale" ? { closedMs: 1500, lostMs: 2500, turnMs: 3500 } : v === "max" ? { closedMs: 700, lostMs: 1000, turnMs: 1800 } : { closedMs: 1000, lostMs: 1500, turnMs: 2500 };
+    return v === "normale" ? { closedMs: 1500, lostMs: 2500, turnMs: 1800 } : v === "max" ? { closedMs: 700, lostMs: 1000, turnMs: 700 } : { closedMs: 1000, lostMs: 1500, turnMs: 1100 };
   }
   const cvs = document.createElement("canvas"); cvs.width = 64; cvs.height = 32;
   const cx2 = cvs.getContext("2d", { willReadFrequently: true });
@@ -98,6 +98,12 @@
     } catch (e) { return null; }
   }
 
+  // Avertissement « Regardez la route » : une première fois après le délai, puis toutes les 3 secondes tant que la tête reste tournée
+  function lookAwayCheck(now) {
+    if (now - st.turnSince <= sens().turnMs) return;
+    if (!st.turnWarned || now - st.turnWarned > 3000) { st.turnWarned = now; hooks.onLookAway && hooks.onLookAway(st); }
+  }
+
   let lastTs = 0;
   async function tick() {
     if (!active) return;
@@ -119,19 +125,23 @@
           // position de la tête : nez par rapport aux yeux et au menton (tête qui tombe), et aux joues (tête tournée)
           const eyeMidY = (P[33].y + P[263].y) / 2, faceH = Math.max(1e-3, P[152].y - eyeMidY);
           const pitch = (P[1].y - eyeMidY) / faceH;
-          const yaw = (P[1].x - P[234].x) / Math.max(1e-3, P[454].x - P[234].x);
+          // rotation gauche/droite en degrés, d'après la profondeur (z) des deux côtés du visage
+          const yaw = Math.atan2(P[454].z - P[234].z, P[454].x - P[234].x) * 57.3;
+          const yawR = (P[1].x - P[234].x) / Math.max(1e-3, P[454].x - P[234].x);
           st.ear = e; st.blink = blink; st.lastFace = now; st.faceSeen = true; st.eyeC = eyeC;
           // apprentissage des valeurs habituelles du chauffeur (yeux ouverts, tête droite)
-          if (!(blink != null && blink > 0.35)) {
+          // (on n'apprend pas pendant une tête tournée ou baissée, sinon la référence se déplace)
+          const offYaw = st.yBase != null && (Math.abs(yaw - st.yBase) > 12 || Math.abs(yawR - st.yrBase) > 0.14), offPitch = st.pBase != null && pitch - st.pBase > 0.08;
+          if (!(blink != null && blink > 0.35) && !offYaw && !offPitch) {
             st.samples.push(e); if (st.samples.length > 150) st.samples.shift();
             if (eyeC != null) { st.cs.push(eyeC); if (st.cs.length > 150) st.cs.shift(); }
             st.ps.push(pitch); if (st.ps.length > 150) st.ps.shift();
-            st.ys.push(yaw); if (st.ys.length > 150) st.ys.shift();
+            st.ys.push(yaw); st.yrs.push(yawR); if (st.ys.length > 150) { st.ys.shift(); st.yrs.shift(); }
           }
           const q = (a, f) => { const s2 = a.slice().sort((x, y) => x - y); return s2[Math.floor(s2.length * f)]; };
           if (st.samples.length >= 8) st.open = q(st.samples, 0.8);
           if (st.cs.length >= 8) st.cBase = q(st.cs, 0.7);
-          if (st.ps.length >= 8) { st.pBase = q(st.ps, 0.5); st.yBase = q(st.ys, 0.5); }
+          if (st.ps.length >= 8) { st.pBase = q(st.ps, 0.5); st.yBase = q(st.ys, 0.5); st.yrBase = q(st.yrs, 0.5); }
           const learned = st.samples.length >= 8;
           // 1) yeux fermés OU cachés
           const closed = (blink != null && blink > 0.4) || (st.open != null && e < st.open * 0.62)
@@ -139,21 +149,24 @@
           // 2) tête qui tombe (en avant) ou fortement penchée
           const headDown = learned && st.pBase != null && pitch - st.pBase > 0.12;
           // 3) tête tournée sur le côté
-          const turned = learned && st.yBase != null && Math.abs(yaw - st.yBase) > 0.2;
+          st.yawDev = st.yBase != null ? Math.abs(yaw - st.yBase) : null; st.yawRDev = st.yrBase != null ? Math.abs(yawR - st.yrBase) : null;
+          const turned = learned && st.yBase != null && (st.yawDev > 18 || st.yawRDev > 0.2);
           const danger = closed || headDown;
           if (danger) { if (!st.closedSince) { st.closedSince = now; st.closedN = 0; } st.closedN++; st.openN = 0; st.why = closed ? "eyes" : "head"; }
           else { st.openN = (st.openN || 0) + 1; if (st.openN >= 2) { st.closedSince = 0; if (st.alarm) { st.alarm = false; hooks.onAlarmEnd(st); } } }
           if (st.closedSince && now - st.closedSince > sens().closedMs && st.closedN >= 3 && !st.alarm) { st.alarm = true; hooks.onAlarm(st); }
-          if (turned) { if (!st.turnSince) st.turnSince = now; if (now - st.turnSince > sens().turnMs && !st.turnWarned) { st.turnWarned = true; hooks.onLookAway && hooks.onLookAway(st); } }
-          else { st.turnSince = 0; st.turnWarned = false; }
+          if (turned) { if (!st.turnSince) st.turnSince = now; st.turnN = 0; lookAwayCheck(now); }
+          else { st.turnN = (st.turnN || 0) + 1; if (st.turnN >= 2) { st.turnSince = 0; st.turnWarned = 0; } }
           st.status = learned ? "watching" : "learning";
         } else {
-          st.ear = null; st.blink = null; st.eyeC = null;
+          st.ear = null; st.blink = null; st.eyeC = null; st.yawDev = null;
+          // tête tournée si loin que le visage disparaît : on continue de compter comme « regard ailleurs »
+          if (st.turnSince) lookAwayCheck(now);
           if (st.alarm && st.why !== "lost") { /* l'alarme continue : visage perdu juste après des yeux fermés */ }
           if (now - st.lastFace > 600) {
             st.status = "noface";
             // visage perdu (main devant, tête qui tombe, regard ailleurs) : avertissement rapide si le visage avait été vu
-            if (st.faceSeen && now - st.lastFace > sens().lostMs && !st.lostWarned) { st.lostWarned = true; hooks.onFaceLost && hooks.onFaceLost(st); }
+            if (st.faceSeen && !st.turnSince && now - st.lastFace > sens().lostMs && !st.lostWarned) { st.lostWarned = true; hooks.onFaceLost && hooks.onFaceLost(st); }
             if (st.alarm && now - st.lastFace > 4000) { st.alarm = false; hooks.onAlarmEnd(st); }
             st.closedSince = 0;
           }
@@ -176,7 +189,7 @@
     st.status = "starting"; hooks.onState(st);
     try { await load(); } catch (e) { st.status = "error"; st.error = "Chargement impossible : " + String(e && e.message || e).slice(0, 90); hooks.onState(st); return { ok: false, error: st.error }; }
     external = true; stream = frontStream; video = videoEl;
-    st.samples = []; st.cs = []; st.ps = []; st.ys = []; st.open = st.cBase = st.pBase = st.yBase = null; st.closedSince = 0; st.turnSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false; st.turnWarned = false;
+    st.samples = []; st.cs = []; st.ps = []; st.ys = []; st.yrs = []; st.open = st.cBase = st.pBase = st.yBase = st.yrBase = null; st.closedSince = 0; st.turnSince = 0; st.alarm = false; st.lastFace = 0; st.faceSeen = false; st.lostWarned = false; st.turnWarned = 0; st.turnN = 0;
     active = true; st.status = "learning"; hooks.onState(st);
     tick();
     return { ok: true };

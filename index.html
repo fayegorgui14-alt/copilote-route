@@ -897,7 +897,7 @@ Drowsy.setHooks({
       else if(st.status==="watching"){ n.className="sleepnote ok"; t.textContent="✅ Yeux surveillés. Bonne route, restez vigilant."; }
       if(st.status==="error"){ n.className="sleepnote warn"; t.textContent="La détection du visage n'a pas pu démarrer."; }
       // diagnostic : moteur, analyses, visage, score de fermeture des yeux (0 = ouverts, 1 = fermés)
-      $("sleepDiag").textContent=`moteur ${st.engine||"…"} · analyses ${st.frames||0} · visage ${st.ear!=null?"oui":"non"} · yeux ${st.blink!=null?st.blink.toFixed(2):"-"} · contraste ${st.eyeC!=null&&st.cBase?Math.round(100*st.eyeC/st.cBase)+"%":"-"}`+(st.error?` · erreur : ${st.error}`:""); }
+      $("sleepDiag").textContent=`moteur ${st.engine||"…"} · analyses ${st.frames||0} · visage ${st.ear!=null?"oui":"non"} · yeux ${st.blink!=null?st.blink.toFixed(2):"-"} · contraste ${st.eyeC!=null&&st.cBase?Math.round(100*st.eyeC/st.cBase)+"%":"-"} · tête ${st.yawDev!=null?Math.round(st.yawDev)+"°":"-"}`+(st.error?` · erreur : ${st.error}`:""); }
     d.hidden=!(st.status==="watching"||st.status==="learning"||st.status==="noface"||st.status==="starting");
     d.className="eye "+(st.alarm?"bad":st.status==="watching"?"ok":"warn");
     d.title=st.status==="noface"?"Visage non visible":st.status==="learning"?"Apprentissage de vos yeux…":"Yeux surveillés"; }
